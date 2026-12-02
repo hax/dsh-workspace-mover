@@ -2903,17 +2903,20 @@ test('活动报告只含 turn（或宿主无该瀑布）时不拦截', async () 
   assert.ok(existsSync(artifactPath(root, B, 'session-aaa')));
 });
 
-test('绑定活跃定时任务时预览与实际迁移均阻断', async () => {
+test('活跃定时任务不阻断迁移（任务按会话 id 跟随），但删除阻断', async () => {
   apply(ctx);
   entityA.record.sessionIds.push('session-aaa');
   ctx.waterfall = async () => [{ kind: 'schedule', items: [{ id: 'schedule-1', label: '每日巡检' }] }];
   const preview = await call('mover.preview', { sessionId: 'session-aaa', targetWorkspaceId: 'wid-b' });
-  assert.equal(preview.value.status, 'blocked');
-  assert.match(preview.value.warnings.join('\n'), /schedule/);
+  assert.notEqual(preview.value.status, 'blocked', '定时任务不应阻断');
   const moved = await call('mover.move', { sessionId: 'session-aaa', targetWorkspaceId: 'wid-b' });
-  assert.equal(moved.error.code, 'stop-required');
-  assert.ok(existsSync(artifactPath(root, A, 'session-aaa')));
-  assert.ok(!existsSync(artifactPath(root, B, 'session-aaa')));
+  assert.equal(moved.ok, true, JSON.stringify(moved));
+  assert.ok((moved.value.warnings ?? []).includes('schedule-follows-session'), '迁移结果要提示任务会跟随');
+  assert.ok(existsSync(artifactPath(root, B, 'session-aaa')), '档案已迁移');
+  // 删除仍然阻断：定时器会指向已移除的 id。
+  const deleted = await call('mover.session.delete', { sessionId: 'session-aaa' });
+  assert.equal(deleted.ok, false, JSON.stringify(deleted));
+  assert.equal(deleted.error.code, 'stop-required');
 });
 
 test('未知活动类型按「占用」处理（fail-safe）', async () => {

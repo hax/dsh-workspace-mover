@@ -27,6 +27,7 @@ window.__ModuleLoader__.load({
 				done: "✓ 已移动到「{title}」；若侧边栏未更新，请彻底退出并重启应用",
 				reopenFailed: "迁移操作已结束，但当前对话未能重新连接。请彻底退出并重启应用；无需重复迁移。",
 				rolledBack: "已自动回滚：{msg}",
+				scheduleFollows: "这条会话绑定了定时任务，任务会跟着会话走：之后的投递落在新工作区。",
 				rollbackIncomplete: "回滚不完整：文件已还原，但工作区归属未恢复，这条会话可能暂时看不到。请重启 Harness；重启后若仍不在任何工作区，用「会话修复」把它挂回去。（重启前修复面板可能显示它正常。）",
 				rollbackFailed: "回滚失败：{msg}。原始字节已保留在恢复备份中，请勿重复操作，先看恢复记录。",
 				failed: "移动失败：{msg}",
@@ -236,6 +237,7 @@ window.__ModuleLoader__.load({
 				done: "✓ Moved to \"{title}\"; fully quit and restart the app if the sidebar does not update",
 				reopenFailed: "The migration operation has finished, but the conversation could not reconnect. Fully quit and restart the app; do not repeat the move.",
 				rolledBack: "Rolled back automatically: {msg}",
+				scheduleFollows: "This session has a scheduled task; the timer follows the session, so future deliveries land in the new workspace.",
 				rollbackIncomplete: "Rollback incomplete: the files were restored, but workspace membership was not, so the session may stay hidden. Restart the harness; if it is still in no workspace afterwards, re-attach it from Session Repair. (Before the restart that panel can report it as fine.)",
 				rollbackFailed: "Rollback failed: {msg}. The original bytes are kept in the recovery backup; do not repeat the move and check the recovery records first.",
 				failed: "Move failed: {msg}",
@@ -2582,6 +2584,7 @@ window.__ModuleLoader__.load({
 							if (incomplete) {
 								setTimeout(() => toast(t("rollbackIncomplete"), true), 900);
 							}
+							if ((res.value?.warnings ?? []).includes("schedule-follows-session")) setTimeout(() => toast(t("scheduleFollows")), 900);
 							scheduleRecencyFix(ctx, workspace.workspaceId, movedIds.length > 0 ? movedIds : [sessionId]);
 							if (res.value?.restartHint) setTimeout(() => toast(t("restartHint"), true), 1200);
 						} else {
@@ -2655,6 +2658,9 @@ window.__ModuleLoader__.load({
 					if ((res.value?.results ?? []).some((item) => item?.code === "rollback-incomplete")) {
 						setTimeout(() => toast(t("rollbackIncomplete"), true), 900);
 					}
+					if ((res.value?.results ?? []).some((item) => (item?.warnings ?? []).includes("schedule-follows-session"))) {
+						setTimeout(() => toast(t("scheduleFollows")), 900);
+					}
 					clearSelection(true);
 					scheduleRecencyFix(ctx, workspace.workspaceId, sessions.map((s) => s.sessionId));
 				} catch (err) {
@@ -2706,6 +2712,9 @@ window.__ModuleLoader__.load({
 					toast(message);
 					if ((res.value?.results ?? []).some((item) => item?.code === "rollback-incomplete")) {
 						setTimeout(() => toast(t("rollbackIncomplete"), true), 900);
+					}
+					if ((res.value?.results ?? []).some((item) => (item?.warnings ?? []).includes("schedule-follows-session"))) {
+						setTimeout(() => toast(t("scheduleFollows")), 900);
 					}
 					scheduleRecencyFix(ctx, targetId, ids);
 					// 合并：全部成员迁入且源分组已空时，提供删除空分组（逐级确认，失败不影响迁移结果）
