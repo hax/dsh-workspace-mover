@@ -1,42 +1,50 @@
 # Local fork notes
 
-This checkout tracks upstream `PianoPrince/dsh-workspace-mover`; `main` is currently
-based on **2.4.5** (our #16 / #18 / #20 were merged there) plus one local patch.
+This checkout tracks upstream `PianoPrince/dsh-workspace-mover`; `main` is based on
+**2.4.5** (our #16 / #18 / #20 were merged there) plus one local patch.
 
 ## Local patch: a scheduled session stays movable
 
 Upstream 2.4.5 treats every non-`turn` `workspace/session-activity` report as
-blocking, including `schedule`. That leaves sessions bound to an active timer
-unmovable: the mover has no way to pause a schedule, so the block is a dead end.
+blocking, including `schedule`. A session bound to an active timer therefore has to
+have its task paused first, moved, and resumed — workable, but three steps the mover
+does not explain.
 
-The host's own `archiveSession({ stopActivity: true })` is not a gentler escape:
-it archives and then asks `workspace/session-stop` providers to stop the work.
-For jobs that means killing them; for schedules, `dsh-schedule.stopSessionTasks()`
-**removes the task rows** ("deleted"), i.e. the user's timer is destroyed. So for a
-move the only non-destructive handling is to let the schedule follow the session id.
+The three kinds differ:
 
-The local patch classifies the reports instead:
+- `job` / `subagent` fix their working directory at start, so they keep writing under
+  the old path after a move — blocking them is right;
+- `schedule` addresses the session by id and delivers into it wherever it lives, so
+  it can follow a move.
 
-- `turn` — handled by the existing busy / stop-and-move path;
-- `schedule` — **allowed** for move, undo and repoint, with a
-  `schedule-follows-session` warning (and a client toast). The timer addresses the
-  session id, so it follows the session and future deliveries land in the new
-  workspace;
-- anything else (`job`, `subagent`, unknown kinds) — still blocks, and **delete**
-  keeps blocking schedules (the timer would outlive the removed id).
+The patch classifies instead of blocking everything:
 
-Files: `lib/index.js` (`assertNoBackgroundActivity` options + call sites, batch
-results carry `warnings`), `client/client.js` (locale key + toasts),
-`test/e2e-sandbox.test.mjs` (the schedule test now expects a move to succeed and a
-delete to be refused).
+- `turn` — the existing busy / stop-and-move path;
+- `schedule` — allowed for move, undo and repoint; **delete blocks it**, because the
+  timer would outlive the removed id (`assertNoScheduledSession` wraps the check);
+- `job`, `subagent` and unknown kinds — still block.
 
-Do not send this patch upstream as-is — it re-litigates a decision the maintainer
-made in 2.4.5. If it should go upstream, open a discussion first.
+## Local patch: a delivery waits for an in-flight move
+
+A delivery resolves its target agent through `schedule/resolve-agent` and then
+resumes the Session, which would race a move's header rewrite and relocation. The
+patch answers that waterfall with a wait on the mover's existing `session:<id>` lock —
+no second registry, no timeout: a move either finishes or fails and rolls back, both
+bounded local file operations, and the delivery is postponed rather than lost.
+`repoint` now takes the same per-session lock while it rewrites and relocates each
+session, so it is covered too.
+
+## Upstream
+
+Do not send these patches upstream as-is: the schedule allowance re-litigates a
+decision the maintainer made in 2.4.5. If it should go upstream, discuss first; the
+branch `proposal/schedule-follows-move` carries both changes plus tests for that
+conversation.
 
 ## Syncing
 
 ```sh
 git fetch origin
-git rebase origin/main        # expect conflicts only in the three files above
+git rebase origin/main        # conflicts expected in lib/index.js, client/client.js, tests
 npm test && DSH_TEST_NODE_MODULES=<dsh>/node_modules npm run test:installed-host
 ```

@@ -176,6 +176,11 @@ function makeEntity(id, path, hostRef) {
       });
     },
     async attachSession(sid) {
+      // 测试用闸门：让迁移停在"已开始 attach"这一刻，便于构造投递并发。
+      if (this.attachGate) {
+        this.attachEntered?.();
+        await this.attachGate;
+      }
       // 官方语义：已记账时 attach 是 no-op（不读头部、不发 domain/changed）。
       if (record.sessionIds.includes(sid)) return;
       // Host order (WorkspaceEntity.attachSession → registry.readSessionHeader):
@@ -302,11 +307,22 @@ beforeEach(() => {
     }
   };
   let rpcHandler = null;
+  const listeners = new Map();
   ctx = {
     workspaceRegistry: registry,
     sessionPersistence: persistence,
     logger: { info() {}, warn() {} },
     get: () => undefined,
+    __listeners: listeners,
+    on(name, fn) {
+      const list = listeners.get(name) ?? [];
+      list.push(fn);
+      listeners.set(name, list);
+      return () => {
+        const index = list.indexOf(fn);
+        if (index >= 0) list.splice(index, 1);
+      };
+    },
     effect(register) {
       const cleanup = register();
       if (typeof cleanup === 'function') cleanups.push(cleanup);
@@ -2911,7 +2927,7 @@ test('活跃定时任务不阻断迁移（任务按会话 id 跟随），但删�
   assert.notEqual(preview.value.status, 'blocked', '定时任务不应阻断');
   const moved = await call('mover.move', { sessionId: 'session-aaa', targetWorkspaceId: 'wid-b' });
   assert.equal(moved.ok, true, JSON.stringify(moved));
-  assert.ok((moved.value.warnings ?? []).includes('schedule-follows-session'), '迁移结果要提示任务会跟随');
+  assert.ok((moved.value.warnings ?? []).includes('schedule-follows-session'), '结果里标注任务会跟随');
   assert.ok(existsSync(artifactPath(root, B, 'session-aaa')), '档案已迁移');
   // 删除仍然阻断：定时器会指向已移除的 id。
   const deleted = await call('mover.session.delete', { sessionId: 'session-aaa' });
@@ -2974,4 +2990,40 @@ test('活动查询失败时按「无法确认」拒绝，而不是当作空闲',
   assert.equal(res.error.code, 'stop-required');
   assert.match(res.error.message, /could not determine/i);
   assert.ok(existsSync(artifactPath(root, A, 'session-aaa')), '档案未动');
+});
+
+test('定时投递在迁移进行中会等待，迁移结束后才恢复 agent', async () => {
+  apply(ctx);
+  entityA.record.sessionIds.push('session-aaa');
+  const listener = (ctx.__listeners.get('schedule/resolve-agent') ?? [])[0];
+  assert.equal(typeof listener, 'function', '插件必须挂上 schedule/resolve-agent 门禁');
+
+  // 让迁移停在 attach 阶段，确保"迁移进行中"这个窗口真实存在。
+  let openGate;
+  entityB.attachGate = new Promise((resolve) => { openGate = resolve; });
+  const entered = new Promise((resolve) => { entityB.attachEntered = resolve; });
+
+  const moving = call('mover.move', { sessionId: 'session-aaa', targetWorkspaceId: 'wid-b' });
+  await entered;
+
+  // 迁移进行中：投递查询必须挂起
+  let deliveryResolved = false;
+  const delivery = listener('session-aaa', async () => { deliveryResolved = true; return 'agent'; });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(deliveryResolved, false, '投递不得在迁移期间恢复 agent');
+
+  openGate();
+  const moved = await moving;
+  assert.equal(moved.ok, true, JSON.stringify(moved));
+  assert.equal(await delivery, 'agent');
+  assert.equal(deliveryResolved, true);
+});
+
+test('没有迁移进行时，定时投递不被延迟', async () => {
+  apply(ctx);
+  const listener = (ctx.__listeners.get('schedule/resolve-agent') ?? [])[0];
+  assert.equal(typeof listener, 'function');
+  const t0 = Date.now();
+  assert.equal(await listener('session-other', async () => 'agent'), 'agent');
+  assert.ok(Date.now() - t0 < 50, '无迁移时应立即放行');
 });
